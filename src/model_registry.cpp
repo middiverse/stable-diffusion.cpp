@@ -18,6 +18,7 @@ const std::vector<ModelDefinition>& wan_definitions();
 const std::vector<ModelDefinition>& lingbot_video_definitions();
 const std::vector<ModelDefinition>& qwen_image_definitions();
 const std::vector<ModelDefinition>& pixart_definitions();
+const std::vector<ModelDefinition>& auraflow_definitions();
 const std::vector<ModelDefinition>& mage_flow_definitions();
 const std::vector<ModelDefinition>& longcat_definitions();
 const std::vector<ModelDefinition>& hidream_o1_definitions();
@@ -84,6 +85,7 @@ static const std::array<const ModelDefinition*, VERSION_COUNT>& model_definition
         append(lingbot_video_definitions());
         append(qwen_image_definitions());
         append(pixart_definitions());
+        append(auraflow_definitions());
         append(mage_flow_definitions());
         append(longcat_definitions());
         append(hidream_o1_definitions());

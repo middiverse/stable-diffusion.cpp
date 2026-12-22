@@ -77,6 +77,7 @@ enum SDVersion {
     VERSION_KANDINSKY_IMAGESR,
     VERSION_NUCLEUS_IMAGE,
     VERSION_IDEOGRAM4_6,
+    VERSION_AURAFLOW,
     VERSION_COUNT,
 };
 
@@ -303,6 +304,15 @@ static inline bool sd_version_is_sensenova_u1(SDVersion version) {
 
 static inline bool sd_version_is_pixart(SDVersion version) {
     return version == VERSION_PIXART;
+}
+
+static inline bool sd_version_is_auraflow(SDVersion version) {
+    return version == VERSION_AURAFLOW;
+}
+
+// DiT families that decode with the 4-channel SDXL VAE.
+static inline bool sd_version_uses_sdxl_vae(SDVersion version) {
+    return sd_version_is_pixart(version) || sd_version_is_auraflow(version);
 }
 
 static inline bool sd_version_supports_video_generation(SDVersion version) {

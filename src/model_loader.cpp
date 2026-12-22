@@ -597,6 +597,10 @@ SDVersion ModelLoader::get_sd_version() const {
         if (tensor_storage.name.find("model.diffusion_model.layers.0.adaLN_sa_ln.weight") != std::string::npos) {
             return VERSION_ERNIE_IMAGE;
         }
+        if (tensor_storage.name.find("model.diffusion_model.double_layers.0.attn.w1q.weight") != std::string::npos &&
+            tensor_storage_map.find("model.diffusion_model.register_tokens") != tensor_storage_map.end()) {
+            return VERSION_AURAFLOW;
+        }
         if (tensor_storage.name.find("model.diffusion_model.t_block.1.weight") != std::string::npos &&
             tensor_storage_map.find("model.diffusion_model.x_embedder.proj.weight") != tensor_storage_map.end() &&
             tensor_storage_map.find("model.diffusion_model.audio_patchify_proj.weight") == tensor_storage_map.end()) {

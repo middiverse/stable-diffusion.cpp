@@ -88,7 +88,7 @@ namespace sd::dgl::ops {
                     return;
                 }
             } else if (channels == 4) {
-                if (sd_version_is_sdxl(version)) {
+                if (sd_version_is_sdxl(version) || sd_version_is_auraflow(version)) {
                     latent_rgb_proj = sdxl_latent_rgb_proj;
                     latent_rgb_bias = sdxl_latent_rgb_bias;
                 } else if (sd_version_is_sd1(version) || sd_version_is_sd2(version)) {

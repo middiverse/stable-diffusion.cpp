@@ -48,6 +48,7 @@ variant; a VAE or TAE selection must match that model.
 ## Image generation
 
 - [Anima](anima.md)
+- [AuraFlow and Pony V7](auraflow.md)
 - [Boogu Image](boogu_image.md)
 - [Chroma](chroma.md)
 - [Chroma1-Radiance](chroma_radiance.md)

@@ -77,6 +77,7 @@ API and command-line option may change frequently.***
     - [LLaDA-Image](./docs/models/llada_image.md)
     - [Ming-Image Design](./docs/models/ming_image.md)
     - [PixArt](./docs/models/pixart.md)
+    - [AuraFlow and Pony V7](./docs/models/auraflow.md)
     - [Iris-3B](./docs/models/iris.md)
     - [Nucleus-Image](./docs/models/nucleus_image.md)
   - [Image Edit Models](./docs/guides/edit.md)

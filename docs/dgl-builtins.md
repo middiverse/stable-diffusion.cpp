@@ -223,3 +223,4 @@ Pass the ID as the component loader's `family` argument. The default is `"auto"`
 | `kandinsky_imagesr` | Kandinsky ImageSR 2.0 |
 | `nucleus_image` | Nucleus-Image |
 | `ideogram4_6` | Ideogram 4.6 |
+| `auraflow` | AuraFlow |

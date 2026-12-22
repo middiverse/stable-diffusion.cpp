@@ -1262,6 +1262,8 @@ struct FluxCLIPEmbedder : public Conditioner {
 
 struct T5CLIPEmbedder : public Conditioner {
     T5UniGramTokenizer t5_tokenizer;
+    // Replaces the built-in vocabulary for T5 variants that ship their own tokenizer.json.
+    std::shared_ptr<Tokenizer> external_tokenizer;
     std::shared_ptr<T5Runner> t5;
     size_t chunk_len = 512;
     bool use_mask    = false;
@@ -1392,19 +1394,20 @@ struct T5CLIPEmbedder : public Conditioner {
         std::vector<float> t5_weights;
         std::vector<float> t5_mask;
         if (t5) {
+            Tokenizer& tokenizer = external_tokenizer ? *external_tokenizer : t5_tokenizer;
             for (const auto& item : parsed_attention) {
                 const std::string& curr_text = item.first;
                 float curr_weight            = item.second;
 
                 std::vector<int> curr_tokens;
-                if (!t5_tokenizer.encode(curr_text, curr_tokens)) {
+                if (!tokenizer.encode(curr_text, curr_tokens)) {
                     return {};
                 }
                 t5_tokens.insert(t5_tokens.end(), curr_tokens.begin(), curr_tokens.end());
                 t5_weights.insert(t5_weights.end(), curr_tokens.size(), curr_weight);
             }
 
-            t5_tokenizer.pad_tokens(t5_tokens, &t5_weights, &t5_mask, min_length, max_length, true);
+            tokenizer.pad_tokens(t5_tokens, &t5_weights, &t5_mask, min_length, max_length, true);
             for (auto& mask_value : t5_mask) {
                 mask_value = mask_value > 0.0f ? 0.0f : -HUGE_VALF;
             }
@@ -1501,6 +1504,39 @@ struct T5CLIPEmbedder : public Conditioner {
                                             tokens_and_weights,
                                             conditioner_params.clip_skip,
                                             conditioner_params.zero_out_masked);
+    }
+};
+
+// AuraFlow reads prompts with Pile-T5 XL, a UMT5-style encoder with its own BPE tokenizer.
+// The reference pads to at least 256 tokens and zeroes the padded embeddings.
+struct AuraFlowEmbedder : public T5CLIPEmbedder {
+    size_t min_length = 256;
+
+    AuraFlowEmbedder(ggml_backend_t backend,
+                     const String2TensorStorage& tensor_storage_map,
+                     std::shared_ptr<RunnerWeightManager> weight_manager,
+                     const TokenizerConfig& tokenizers)
+        : T5CLIPEmbedder(backend, tensor_storage_map, true, 0, true, weight_manager) {
+        if (!t5) {
+            return;
+        }
+        if (!tokenizers.has(TokenizerConfig::MAIN)) {
+            throw std::runtime_error("AuraFlow requires the Pile-T5 tokenizer.json; pass --tokenizer FILE");
+        }
+        external_tokenizer = tokenizers.create(TokenizerConfig::MAIN, t5->config.vocab_size, 1);
+    }
+
+    SDCondition get_learned_condition(int n_threads,
+                                      const ConditionerParams& conditioner_params) override {
+        auto tokens_and_weights = tokenize(conditioner_params.text, min_length, 0);
+        if (std::get<0>(tokens_and_weights).empty()) {
+            return {};
+        }
+        // Longer prompts are read in one pass, not in chunks.
+        chunk_len       = std::get<0>(tokens_and_weights).size();
+        auto result     = get_learned_condition_common(n_threads, tokens_and_weights, conditioner_params.clip_skip, true);
+        result.c_vector = {};
+        return result;
     }
 };
 

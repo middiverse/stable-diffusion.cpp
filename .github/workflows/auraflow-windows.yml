@@ -1,0 +1,133 @@
+name: AuraFlow Windows CUDA
+
+# Builds only the Windows CUDA package of this branch and publishes it as a
+# release, so it can be installed without waiting for every platform.
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - auraflow
+
+permissions:
+  contents: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  windows-cuda12:
+    runs-on: windows-2022
+
+    steps:
+      - name: Clone
+        uses: actions/checkout@v6
+        with:
+          submodules: recursive
+
+      - name: Setup Node
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v5
+        with:
+          version: 10.15.1
+
+      - name: Install cuda-toolkit
+        id: cuda-toolkit
+        uses: Jimver/cuda-toolkit@v0.2.35
+        with:
+          cuda: "12.8.1"
+          method: "network"
+          sub-packages: '["nvcc", "cudart", "cublas", "cublas_dev", "thrust", "visual_studio_integration"]'
+
+      - name: Install Windows ccache
+        shell: pwsh
+        run: |
+          $package = 'ccache-4.13-windows-x86_64'
+          $archive = Join-Path $env:RUNNER_TEMP "$package.zip"
+          Invoke-WebRequest -Uri "https://github.com/ccache/ccache/releases/download/v4.13/$package.zip" -OutFile $archive
+          Expand-Archive -LiteralPath $archive -DestinationPath $env:RUNNER_TEMP -Force
+
+          $ccacheDir = Join-Path $env:RUNNER_TEMP $package
+          $hash = (Get-FileHash -LiteralPath (Join-Path $ccacheDir 'ccache.exe') -Algorithm SHA256).Hash
+          if ($hash -ne '698c8dfe4eb133458411d0e655cbddc0a6ce819b42eafdb3f77a5862cdf6c852') {
+            throw 'SHA-256 mismatch for ccache.exe'
+          }
+          Add-Content -LiteralPath $env:GITHUB_PATH -Value $ccacheDir
+
+      - name: Cache CUDA compilation
+        uses: ggml-org/ccache-action@v1.2.21
+        with:
+          variant: ccache
+          install: "no"
+          key: windows-cuda-12.8.1-x64-auraflow
+          max-size: "2G"
+
+      - name: Build
+        shell: pwsh
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = & $vswhere -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath
+          if (-not $vsPath) { throw "Visual Studio C++ tools not found" }
+          & "$vsPath\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+
+          mkdir build
+          cd build
+          cmake .. -DCMAKE_CXX_FLAGS='/bigobj' -G Ninja -DCMAKE_C_COMPILER=cl.exe -DCMAKE_CXX_COMPILER=cl.exe -DCMAKE_BUILD_TYPE=Release `
+            -DSD_CUDA=ON -DCMAKE_C_COMPILER_LAUNCHER=ccache -DCMAKE_CXX_COMPILER_LAUNCHER=ccache -DCMAKE_CUDA_COMPILER_LAUNCHER=ccache `
+            -DSD_BUILD_SHARED_LIBS=ON -DCMAKE_CUDA_ARCHITECTURES='61;70;75;80;86;89;90;100;120' `
+            -DCMAKE_CUDA_FLAGS='-Xcudafe "--diag_suppress=177" -Xcudafe "--diag_suppress=550"' `
+            -DGGML_NATIVE=OFF -DSD_BUILD_SHARED_GGML_LIB=ON -DGGML_BACKEND_DL=ON -DGGML_CPU_ALL_VARIANTS=ON `
+            -DSD_OPENSSL=ON -DSD_BUILD_BORINGSSL=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build .
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Pack
+        id: pack
+        shell: pwsh
+        run: |
+          $short = "${{ github.sha }}".Substring(0, 7)
+          $tag = "auraflow-${{ github.run_number }}-$short"
+          $bin = if (Test-Path .\build\bin\Release\stable-diffusion.dll) { ".\build\bin\Release" } else { ".\build\bin" }
+          Copy-Item ggml/LICENSE (Join-Path $bin 'ggml.txt')
+          Copy-Item LICENSE (Join-Path $bin 'stable-diffusion.cpp.txt')
+          Copy-Item thirdparty/libwebm/LICENSE.TXT (Join-Path $bin 'libwebm.txt')
+          Copy-Item thirdparty/libwebp/COPYING (Join-Path $bin 'libwebp.txt')
+          Copy-Item thirdparty/cutlass/LICENSE.txt (Join-Path $bin 'cutlass.txt')
+          Copy-Item .\build\boringssl.txt $bin
+          $engine = "sd-$tag-bin-win-cuda12-x64.zip"
+          7z a $engine "$bin\*" .\start-server.sh .\start-server.bat
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $dst = '.\build\cudart\'
+          robocopy "${{ steps.cuda-toolkit.outputs.CUDA_PATH }}\bin" $dst cudart64_*.dll cublas64_*.dll cublasLt64_*.dll
+          $runtime = "cudart-sd-bin-win-cu12-x64.zip"
+          7z a $runtime "$dst*"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $lines = foreach ($file in $engine, $runtime) {
+            $hash = (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash.ToLower()
+            $size = (Get-Item -LiteralPath $file).Length
+            "$hash  $size  $file"
+          }
+          $lines | Set-Content -Encoding ascii SHA256SUMS.txt
+          Get-Content SHA256SUMS.txt
+          "tag=$tag" >> $env:GITHUB_OUTPUT
+          "engine=$engine" >> $env:GITHUB_OUTPUT
+          "runtime=$runtime" >> $env:GITHUB_OUTPUT
+          exit 0
+
+      - name: Publish release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${{ steps.pack.outputs.tag }}" \
+            "${{ steps.pack.outputs.engine }}" "${{ steps.pack.outputs.runtime }}" SHA256SUMS.txt \
+            --target "${{ github.sha }}" --title "${{ steps.pack.outputs.tag }}" \
+            --notes "Windows CUDA 12 build of the auraflow branch. Sizes and checksums are in SHA256SUMS.txt."

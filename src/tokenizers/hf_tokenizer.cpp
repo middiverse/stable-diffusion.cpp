@@ -175,9 +175,10 @@ struct HFTokenizer::Impl {
     };
 
     struct Step {
-        std::string type, content, behavior;
+        std::string type, content, behavior, prepend_scheme;
         std::shared_ptr<Pattern> pattern;
-        bool invert = false, prefix_space = false;
+        bool invert = false, prefix_space = false, split = false;
+        int start = 0, stop = 0;
     };
 
     struct Trie {
@@ -266,6 +267,18 @@ struct HFTokenizer::Impl {
             step.pattern = std::make_shared<Pattern>(config.at("pattern"));
             step.content = config.at("content").get<std::string>();
         } else if (stage == "normalizer" && (step.type == "NFC" || step.type == "Lowercase")) {
+        } else if (stage == "normalizer" && step.type == "Prepend") {
+            step.content = config.at("prepend").get<std::string>();
+        } else if ((stage == "pre_tokenizer" || stage == "decoder") && step.type == "Metaspace") {
+            step.content = config.value("replacement", std::string("\xe2\x96\x81"));
+            // Older files state add_prefix_space instead of prepend_scheme.
+            step.prepend_scheme = config.value("prepend_scheme", std::string(config.value("add_prefix_space", true) ? "always" : "never"));
+            tokenizer_require(step.prepend_scheme == "always" || step.prepend_scheme == "first" || step.prepend_scheme == "never", "unsupported Metaspace prepend_scheme: " + step.prepend_scheme);
+            step.split = config.value("split", true);
+        } else if (stage == "decoder" && step.type == "Strip") {
+            step.content = config.at("content").get<std::string>();
+            step.start   = config.value("start", 0);
+            step.stop    = config.value("stop", 0);
         } else if (stage == "pre_tokenizer" && step.type == "Split") {
             step.pattern  = std::make_shared<Pattern>(config.at("pattern"));
             step.behavior = config.at("behavior").get<std::string>();
@@ -300,6 +313,10 @@ struct HFTokenizer::Impl {
                     return tokenizer_error(error, std::string("NFC normalization failed: ") + utf8proc_errmsg(size));
                 }
                 text.assign(reinterpret_cast<const char*>(output), size);
+            } else if (step.type == "Prepend") {
+                if (!text.empty()) {
+                    text = step.content + text;
+                }
             } else {
                 std::string lower;
                 for (size_t i = 0; i < text.size();) {
@@ -317,16 +334,46 @@ struct HFTokenizer::Impl {
         return true;
     }
 
-    bool pre_tokenize(const std::string& text, std::vector<std::string>& result, std::string* error) const {
+    // first_section: the text starts the input. Metaspace "first" prepends only there.
+    bool pre_tokenize(const std::string& text, std::vector<std::string>& result, std::string* error, bool first_section = true) const {
         result.clear();
         std::vector<std::string> pieces{text};
         for (const auto& step : pre_tokenizers) {
             std::vector<std::string> next;
+            bool first_piece = first_section;
             for (auto piece : pieces) {
                 if (piece.empty()) {
                     continue;
                 }
                 std::vector<std::string> split;
+                if (step.type == "Metaspace") {
+                    std::string spaced;
+                    for (char c : piece) {
+                        if (c == ' ') {
+                            spaced += step.content;
+                        } else {
+                            spaced += c;
+                        }
+                    }
+                    bool prepend = step.prepend_scheme == "always" || (step.prepend_scheme == "first" && first_piece);
+                    if (prepend && spaced.compare(0, step.content.size(), step.content) != 0) {
+                        spaced = step.content + spaced;
+                    }
+                    first_piece = false;
+                    if (!step.split) {
+                        next.push_back(std::move(spaced));
+                        continue;
+                    }
+                    size_t begin = 0;
+                    for (size_t at = spaced.find(step.content, step.content.size()); at != std::string::npos;
+                         at        = spaced.find(step.content, at + step.content.size())) {
+                        next.push_back(spaced.substr(begin, at - begin));
+                        begin = at;
+                    }
+                    next.push_back(spaced.substr(begin));
+                    continue;
+                }
+                first_piece = false;
                 if (step.type == "Split") {
                     if (!step.pattern->split(piece, step.behavior, step.invert, split, error)) {
                         return false;
@@ -669,9 +716,12 @@ bool HFTokenizer::encode(const std::string& text, std::vector<int>& tokens, on_n
             }
         }
     }
-    auto encode_plain = [&](const std::string& value) {
+    bool first_section = true;
+    auto encode_plain  = [&](const std::string& value) {
         std::vector<std::string> pieces;
-        if (!impl_->pre_tokenize(value, pieces, error)) {
+        bool first    = first_section;
+        first_section = false;
+        if (!impl_->pre_tokenize(value, pieces, error, first)) {
             return false;
         }
         for (auto& piece : pieces) {
@@ -790,7 +840,37 @@ bool HFTokenizer::decode(const std::vector<int>& ids, std::string& text, std::st
         }
     }
     for (const auto& step : impl_->decoders) {
-        if (step.type == "Replace") {
+        if (step.type == "Metaspace") {
+            for (size_t i = 0; i < pieces.size(); ++i) {
+                std::string spaced;
+                for (size_t at = 0; at < pieces[i].size();) {
+                    if (pieces[i].compare(at, step.content.size(), step.content) == 0) {
+                        spaced += ' ';
+                        at += step.content.size();
+                    } else {
+                        spaced += pieces[i][at++];
+                    }
+                }
+                if (i == 0 && step.prepend_scheme != "never" && !spaced.empty() && spaced[0] == ' ') {
+                    spaced.erase(0, 1);
+                }
+                pieces[i] = std::move(spaced);
+            }
+        } else if (step.type == "Strip") {
+            for (auto& piece : pieces) {
+                int start = 0;
+                while (start < step.start && piece.compare(0, step.content.size(), step.content) == 0 && !step.content.empty()) {
+                    piece.erase(0, step.content.size());
+                    ++start;
+                }
+                int stop = 0;
+                while (stop < step.stop && !step.content.empty() && piece.size() >= step.content.size() &&
+                       piece.compare(piece.size() - step.content.size(), step.content.size(), step.content) == 0) {
+                    piece.erase(piece.size() - step.content.size());
+                    ++stop;
+                }
+            }
+        } else if (step.type == "Replace") {
             for (auto& piece : pieces) {
                 std::string replaced;
                 if (!step.pattern->replace(piece, step.content, replaced, error)) {
