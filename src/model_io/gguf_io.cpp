@@ -19,6 +19,60 @@ static void set_error(std::string* error, const std::string& message) {
     }
 }
 
+// ComfyUI-GGUF stores some tensors reshaped so their rows fit quant blocks and
+// records the PyTorch shape under this key. The element order is unchanged, so
+// restoring the shape is enough when the stored type has no blocks.
+static bool restore_comfy_shape(gguf_context* ctx, TensorStorage& tensor_storage, std::string* error) {
+    const int64_t key = gguf_find_key(ctx, ("comfy.gguf.orig_shape." + tensor_storage.name).c_str());
+    if (key < 0) {
+        return true;
+    }
+    const size_t n = gguf_get_arr_n(ctx, key);
+    if (gguf_get_kv_type(ctx, key) != GGUF_TYPE_ARRAY || n == 0 || n > SD_MAX_DIMS) {
+        set_error(error, "bad original shape for tensor '" + tensor_storage.name + "'");
+        return false;
+    }
+    const gguf_type type = gguf_get_arr_type(ctx, key);
+    const void* data     = gguf_get_arr_data(ctx, key);
+    int64_t ne[SD_MAX_DIMS];
+    int64_t count = 1;
+    for (size_t i = 0; i < n; i++) {
+        int64_t dim = 0;
+        switch (type) {
+            case GGUF_TYPE_INT32:
+                dim = static_cast<const int32_t*>(data)[i];
+                break;
+            case GGUF_TYPE_UINT32:
+                dim = static_cast<const uint32_t*>(data)[i];
+                break;
+            case GGUF_TYPE_INT64:
+                dim = static_cast<const int64_t*>(data)[i];
+                break;
+            case GGUF_TYPE_UINT64:
+                dim = static_cast<int64_t>(static_cast<const uint64_t*>(data)[i]);
+                break;
+            default:
+                set_error(error, "bad original shape for tensor '" + tensor_storage.name + "'");
+                return false;
+        }
+        if (dim <= 0) {
+            set_error(error, "bad original shape for tensor '" + tensor_storage.name + "'");
+            return false;
+        }
+        ne[n - 1 - i] = dim;
+        count *= dim;
+    }
+    if (count != tensor_storage.nelements() || ne[0] % ggml_blck_size(tensor_storage.type) != 0) {
+        set_error(error, "cannot restore the original shape of tensor '" + tensor_storage.name + "'");
+        return false;
+    }
+    for (int i = 0; i < SD_MAX_DIMS; i++) {
+        tensor_storage.ne[i] = i < static_cast<int>(n) ? ne[i] : 1;
+    }
+    tensor_storage.n_dims = static_cast<int>(n);
+    return true;
+}
+
 bool is_gguf_file(const std::string& file_path) {
     std::ifstream file(std::filesystem::u8path(file_path), std::ios::binary);
     if (!file.is_open()) {
@@ -102,6 +156,12 @@ bool read_gguf_file(const std::string& file_path,
             gguf_free(ctx_gguf_);
             ggml_free(ctx_meta_);
             set_error(error, "size mismatch for tensor '" + name + "'");
+            return false;
+        }
+
+        if (!restore_comfy_shape(ctx_gguf_, tensor_storage, error)) {
+            gguf_free(ctx_gguf_);
+            ggml_free(ctx_meta_);
             return false;
         }
 
